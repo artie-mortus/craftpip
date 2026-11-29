@@ -12,7 +12,7 @@
     "sources": "https://github.com/artie-mortus/craftpip",
     "issues": "https://github.com/artie-mortus/craftpip/issues"
   },
-  "license": "MIT",
+  "license": "WTFPL",
   "icon": "assets/craftpip/icon.png",
   "environment": "client",
   "entrypoints": {

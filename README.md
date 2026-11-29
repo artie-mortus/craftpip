@@ -63,4 +63,4 @@ The built mod JAR is written to `build/libs/craftpip-<version>.jar`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+WTFPL. See [LICENSE](LICENSE).
