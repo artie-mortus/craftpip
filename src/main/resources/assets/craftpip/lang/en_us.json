@@ -1,0 +1,23 @@
+{
+  "key.category.craftpip.general": "CraftPiP",
+  "key.craftpip.open_menu": "Open YouTube PiP Menu",
+  "key.craftpip.toggle_play": "Play / Pause PiP",
+  "key.craftpip.toggle_visible": "Show / Hide PiP",
+  "key.craftpip.pull_browser": "Pull Browser YouTube Tab",
+  "key.craftpip.toggle_theater": "Toggle Theater Mode",
+  "key.craftpip.toggle_audio_bar": "Toggle Audio-Only Bar",
+  "screen.craftpip.title": "YouTube PiP",
+  "screen.craftpip.search_hint": "Search YouTube or paste a URL...",
+  "screen.craftpip.tab.search": "Search",
+  "screen.craftpip.tab.queue": "Queue & History",
+  "screen.craftpip.tab.settings": "Settings",
+  "screen.craftpip.browser.detected": "Browser YouTube Tab",
+  "screen.craftpip.browser.pull": "Pull to PiP",
+  "screen.craftpip.browser.auto": "Auto-Sync",
+  "screen.craftpip.browser.none": "No YouTube browser tab detected (Bridge port 25580 active)",
+  "screen.craftpip.play": "Play",
+  "screen.craftpip.queue": "+ Queue",
+  "screen.craftpip.paste": "Paste",
+  "screen.craftpip.search": "Search",
+  "screen.craftpip.done": "Done"
+}

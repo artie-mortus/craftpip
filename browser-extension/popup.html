@@ -1,0 +1,63 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body {
+      width: 260px;
+      margin: 0;
+      padding: 12px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #1b1c20;
+      color: #f1f3f5;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: 14px;
+      margin: 0 0 8px 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #666;
+      display: inline-block;
+    }
+    .dot.ok { background: #55d678; }
+    .meta {
+      background: #25272e;
+      border: 1px solid #383b45;
+      border-radius: 4px;
+      padding: 8px;
+      margin-bottom: 10px;
+      line-height: 1.4;
+    }
+    .title { font-weight: 600; word-break: break-word; }
+    .sub { color: #a7adb9; font-size: 11px; margin-top: 2px; }
+    button {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid #4a4e5c;
+      border-radius: 4px;
+      background: #353844;
+      color: #fff;
+      cursor: pointer;
+      font-weight: 600;
+      margin-top: 6px;
+    }
+    button:hover { background: #464b5b; }
+  </style>
+</head>
+<body>
+  <h1>CraftPiP Companion <span id="dot" class="dot"></span></h1>
+  <div class="meta">
+    <div id="status" class="title">Checking Minecraft...</div>
+    <div id="detail" class="sub">http://127.0.0.1:25580</div>
+  </div>
+  <button id="refresh">Refresh Status</button>
+  <script src="popup.js"></script>
+</body>
+</html>

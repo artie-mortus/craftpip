@@ -1,0 +1,26 @@
+# Gradle and Loom
+.gradle/
+build/
+out/
+
+# Minecraft dev runtime and test artifacts
+run/
+test-results/
+test-run/
+hs_err_pid*.log
+replay_pid*.log
+
+# IDEs and editors
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+.factorypath
+
+# OS files
+.DS_Store
+Thumbs.db

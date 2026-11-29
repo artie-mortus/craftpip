@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "craftpip",
+  "version": "${version}",
+  "name": "CraftPiP",
+  "description": "Native client-side Picture-in-Picture YouTube player for Minecraft with in-game search, SponsorBlock, chapters, captions, audio bar mode, and browser tab sync.",
+  "authors": [
+    "Artemis"
+  ],
+  "contact": {
+    "homepage": "https://github.com/artie-mortus/craftpip",
+    "sources": "https://github.com/artie-mortus/craftpip",
+    "issues": "https://github.com/artie-mortus/craftpip/issues"
+  },
+  "license": "MIT",
+  "icon": "assets/craftpip/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.craftpip.CraftPipMod"
+    ],
+    "modmenu": [
+      "com.craftpip.compat.CraftPipModMenu"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.0",
+    "minecraft": "~26.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "modmenu": "*"
+  }
+}
