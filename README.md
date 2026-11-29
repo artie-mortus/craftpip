@@ -1,4 +1,4 @@
-# CraftPiP
+# <img src="src/main/resources/assets/craftpip/icon.png" width="40" height="40" alt="CraftPiP icon" align="absmiddle" /> CraftPiP
 
 A standalone, client-side Picture-in-Picture YouTube player for **Minecraft 26.2 (Fabric)**. Works in singleplayer and on any multiplayer server without a browser open.
 
