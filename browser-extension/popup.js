@@ -13,7 +13,7 @@ async function refresh() {
       detail.textContent = `${data.paused ? "Paused" : "Streaming"} (${data.decodeWidth}x${data.decodeHeight})`;
     } else {
       status.textContent = "Connected to Minecraft";
-      detail.textContent = "Open any YouTube video to stream into PiP.";
+      detail.textContent = "Click the PiP button on a YouTube video to play it in Minecraft.";
     }
   } catch {
     dot.classList.remove("ok");

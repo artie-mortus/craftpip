@@ -16,11 +16,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -49,6 +53,19 @@ public final class MediaInstaller {
         return t;
     });
 
+    // SHA-256 digests for the pinned ffmpeg-static b6.1.1 assets, taken from the GitHub release API.
+    private static final Map<String, String> PINNED_SHA256 = Map.of(
+            "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64.gz",
+            "8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77",
+            "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz",
+            "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa",
+            "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64.gz",
+            "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106"
+    );
+    private static final String YT_DLP_SUMS_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
+    private static final String BTBN_SUMS_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256";
+
+    private static final Object INSTALL_LOCK = new Object();
     private static final AtomicBoolean installing = new AtomicBoolean(false);
     private static final CopyOnWriteArrayList<Runnable> pendingCallbacks = new CopyOnWriteArrayList<>();
     private static volatile CompletableFuture<Boolean> activeInstallFuture = null;
@@ -212,12 +229,17 @@ public final class MediaInstaller {
      * If an install is already running, attaches onFinished to the active install instead of dropping it.
      */
     public static CompletableFuture<Boolean> installMissingAsync(Runnable onFinished) {
-        if (onFinished != null) {
-            pendingCallbacks.add(onFinished);
-        }
-        if (!installing.compareAndSet(false, true)) {
-            CompletableFuture<Boolean> current = activeInstallFuture;
-            return current != null ? current : CompletableFuture.completedFuture(false);
+        // The lock pairs with the one in the finally block below, so a callback is either drained by
+        // the running install or starts a new one. Without it a callback added while the previous
+        // install was finishing could sit in the list forever.
+        synchronized (INSTALL_LOCK) {
+            if (onFinished != null) {
+                pendingCallbacks.add(onFinished);
+            }
+            if (!installing.compareAndSet(false, true)) {
+                CompletableFuture<Boolean> current = activeInstallFuture;
+                return current != null ? current : CompletableFuture.completedFuture(false);
+            }
         }
         installProgress = 0.0f;
         installStatus = "Preparing media engine download...";
@@ -245,7 +267,8 @@ public final class MediaInstaller {
                     Path dst = binDir.resolve(ytName);
                     Path tmp = binDir.resolve(ytName + ".part");
                     installStatus = "Downloading yt-dlp...";
-                    downloadWithProgress(ytUrl, tmp, baseProgress, stepWeight);
+                    String expected = expectedSha256(ytUrl);
+                    downloadWithProgress(ytUrl, tmp, baseProgress, stepWeight, expected);
                     Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING);
                     prepareExecutable(dst);
                     baseProgress += stepWeight;
@@ -253,25 +276,26 @@ public final class MediaInstaller {
 
                 if (needFf) {
                     String ffUrl = ffmpegDownloadUrl();
+                    String expected = expectedSha256(ffUrl);
                     String targetName = isWindows() ? "ffmpeg.exe" : "ffmpeg";
                     Path dst = binDir.resolve(targetName);
                     installStatus = "Downloading ffmpeg...";
 
                     if (ffUrl.endsWith(".gz")) {
                         Path gzTmp = binDir.resolve("ffmpeg-download.gz");
-                        downloadWithProgress(ffUrl, gzTmp, baseProgress, stepWeight * 0.82f);
+                        downloadWithProgress(ffUrl, gzTmp, baseProgress, stepWeight * 0.82f, expected);
                         installStatus = "Extracting ffmpeg...";
                         extractGzip(gzTmp, dst);
                         Files.deleteIfExists(gzTmp);
                     } else if (ffUrl.endsWith(".tar.xz")) {
                         Path txzTmp = binDir.resolve("ffmpeg-download.tar.xz");
-                        downloadWithProgress(ffUrl, txzTmp, baseProgress, stepWeight * 0.80f);
+                        downloadWithProgress(ffUrl, txzTmp, baseProgress, stepWeight * 0.80f, expected);
                         installStatus = "Extracting ffmpeg...";
                         extractBinaryFromTarXz(txzTmp, targetName, dst);
                         Files.deleteIfExists(txzTmp);
                     } else {
                         Path zipTmp = binDir.resolve("ffmpeg-download.zip");
-                        downloadWithProgress(ffUrl, zipTmp, baseProgress, stepWeight * 0.82f);
+                        downloadWithProgress(ffUrl, zipTmp, baseProgress, stepWeight * 0.82f, expected);
                         installStatus = "Extracting ffmpeg...";
                         extractSingleBinaryFromZip(zipTmp, targetName, dst);
                         Files.deleteIfExists(zipTmp);
@@ -294,10 +318,13 @@ public final class MediaInstaller {
                 installStatus = "Install failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
                 return false;
             } finally {
-                installing.set(false);
-                activeInstallFuture = null;
-                List<Runnable> cbs = new ArrayList<>(pendingCallbacks);
-                pendingCallbacks.clear();
+                List<Runnable> cbs;
+                synchronized (INSTALL_LOCK) {
+                    installing.set(false);
+                    activeInstallFuture = null;
+                    cbs = new ArrayList<>(pendingCallbacks);
+                    pendingCallbacks.clear();
+                }
                 for (Runnable cb : cbs) {
                     try {
                         cb.run();
@@ -362,7 +389,49 @@ public final class MediaInstaller {
         return "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-lgpl.tar.xz";
     }
 
-    private static void downloadWithProgress(String url, Path dst, float baseProgress, float weight) throws IOException, InterruptedException {
+    /**
+     * Looks up the published SHA-256 for a release asset: pinned values for fixed releases, or the
+     * checksum file that yt-dlp and BtbN publish next to their rolling "latest" builds.
+     */
+    private static String expectedSha256(String assetUrl) throws IOException, InterruptedException {
+        String pinned = PINNED_SHA256.get(assetUrl);
+        if (pinned != null) return pinned;
+        String sumsUrl;
+        if (assetUrl.startsWith("https://github.com/yt-dlp/")) {
+            sumsUrl = YT_DLP_SUMS_URL;
+        } else if (assetUrl.startsWith("https://github.com/BtbN/")) {
+            sumsUrl = BTBN_SUMS_URL;
+        } else {
+            throw new IOException("No checksum source for " + assetUrl);
+        }
+        String fileName = assetUrl.substring(assetUrl.lastIndexOf('/') + 1);
+        HttpRequest req = HttpRequest.newBuilder(URI.create(sumsUrl))
+                .timeout(Duration.ofSeconds(30))
+                .header("User-Agent", "CraftPiP/1.1")
+                .GET()
+                .build();
+        HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() != 200 || resp.body() == null) {
+            throw new IOException("HTTP " + resp.statusCode() + " fetching checksums");
+        }
+        for (String line : resp.body().split("\\R")) {
+            String[] parts = line.trim().split("\\s+", 2);
+            if (parts.length == 2 && parts[1].replaceFirst("^\\*", "").equals(fileName)
+                    && parts[0].matches("[0-9a-fA-F]{64}")) {
+                return parts[0].toLowerCase(Locale.ROOT);
+            }
+        }
+        throw new IOException("No published checksum for " + fileName);
+    }
+
+    private static void downloadWithProgress(String url, Path dst, float baseProgress, float weight, String expectedSha256)
+            throws IOException, InterruptedException {
+        MessageDigest sha256;
+        try {
+            sha256 = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMinutes(3))
                 .header("User-Agent", "CraftPiP/1.1")
@@ -379,11 +448,21 @@ public final class MediaInstaller {
             int n;
             while ((n = in.read(buf)) >= 0) {
                 out.write(buf, 0, n);
+                sha256.update(buf, 0, n);
                 readTotal += n;
                 if (total > 0) {
                     installProgress = Math.clamp(baseProgress + weight * ((float) readTotal / total), 0.0f, 0.95f);
                 }
             }
+        }
+        if (total > 0 && readTotal != total) {
+            Files.deleteIfExists(dst);
+            throw new IOException("Download incomplete (" + readTotal + " of " + total + " bytes)");
+        }
+        String actual = HexFormat.of().formatHex(sha256.digest());
+        if (!actual.equalsIgnoreCase(expectedSha256)) {
+            Files.deleteIfExists(dst);
+            throw new IOException("Checksum mismatch for " + url.substring(url.lastIndexOf('/') + 1));
         }
     }
 
@@ -429,12 +508,15 @@ public final class MediaInstaller {
         Process listProc = new ProcessBuilder("tar", "-tJf", tarXzFile.toAbsolutePath().toString())
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start();
+        YouTubeService.killAfter(listProc, 60);
         try (BufferedReader br = new BufferedReader(new InputStreamReader(listProc.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
                 if (memberPath == null) {
                     String trimmed = line.trim();
-                    if (trimmed.equals(expectedName) || trimmed.endsWith("/" + expectedName)) {
+                    boolean safe = !trimmed.startsWith("/") && !trimmed.startsWith("-")
+                            && !("/" + trimmed + "/").contains("/../");
+                    if (safe && (trimmed.equals(expectedName) || trimmed.endsWith("/" + expectedName))) {
                         memberPath = trimmed;
                     }
                 }
@@ -458,8 +540,8 @@ public final class MediaInstaller {
                 extProc.destroyForcibly();
                 throw new IOException("Failed to extract " + expectedName + " (tar exit " + (extProc.isAlive() ? "timeout" : extProc.exitValue()) + ")");
             }
-            Path extracted = extractDir.resolve(memberPath);
-            if (!Files.isRegularFile(extracted)) {
+            Path extracted = extractDir.resolve(memberPath).normalize();
+            if (!extracted.startsWith(extractDir) || !Files.isRegularFile(extracted)) {
                 throw new IOException("Extracted binary missing: " + memberPath);
             }
             Path tmp = dst.resolveSibling(expectedName + ".part");

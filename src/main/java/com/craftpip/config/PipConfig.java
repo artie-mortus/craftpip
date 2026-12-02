@@ -9,8 +9,10 @@ import net.fabricmc.loader.api.FabricLoader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public class PipConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -89,7 +91,8 @@ public class PipConfig {
     public VideoItem lastVideo = null;
     public double lastPositionSeconds = 0.0;
     public List<VideoItem> savedQueue = new ArrayList<>();
-    public List<VideoItem> history = new ArrayList<>();
+    // Copy-on-write: the menu iterates history on the render thread while playback threads record to it.
+    public List<VideoItem> history = new CopyOnWriteArrayList<>();
 
     public static PipConfig load() {
         if (Files.exists(CONFIG_PATH)) {
@@ -109,13 +112,17 @@ public class PipConfig {
         return cfg;
     }
 
-    public void sanitize() {
+    public synchronized void sanitize() {
         if (corner == null) corner = Corner.TOP_RIGHT;
         if (frameStyle == null) frameStyle = FrameStyle.VANILLA;
         pipWidth = Math.clamp(pipWidth, MIN_PIP_WIDTH, MAX_PIP_WIDTH);
-        idleOpacity = Math.clamp(idleOpacity, 0.35f, 1.0f);
+        idleOpacity = Float.isFinite(idleOpacity) ? Math.clamp(idleOpacity, 0.35f, 1.0f) : 0.96f;
+        if (!Float.isFinite(normalizedX)) normalizedX = 0.98f;
+        if (!Float.isFinite(normalizedY)) normalizedY = 0.04f;
+        normalizedX = Math.clamp(normalizedX, 0.0f, 1.0f);
+        normalizedY = Math.clamp(normalizedY, 0.0f, 1.0f);
         volume = Math.clamp(volume, 0, 100);
-        if (playbackSpeed < 0.25 || playbackSpeed > 2.5) playbackSpeed = 1.0;
+        if (!(playbackSpeed >= 0.25 && playbackSpeed <= 2.5)) playbackSpeed = 1.0;
         if (maxQualityHeight != 240 && maxQualityHeight != 360 && maxQualityHeight != 480 && maxQualityHeight != 720) {
             maxQualityHeight = 480;
         }
@@ -123,17 +130,32 @@ public class PipConfig {
             targetFps = 24;
         }
         if (bridgePort < 1024 || bridgePort > 65535) bridgePort = 25580;
-        if (lastPositionSeconds < 0 || Double.isNaN(lastPositionSeconds)) lastPositionSeconds = 0.0;
+        if (!(lastPositionSeconds >= 0)) lastPositionSeconds = 0.0;
+        if (lastVideo != null && lastVideo.normalize().canonicalUrl().isBlank()) lastVideo = null;
         if (savedQueue == null) savedQueue = new ArrayList<>();
-        if (history == null) history = new ArrayList<>();
+        savedQueue.removeIf(v -> v == null || v.normalize().canonicalUrl().isBlank());
+        if (history == null) history = new CopyOnWriteArrayList<>();
+        if (!(history instanceof CopyOnWriteArrayList)) history = new CopyOnWriteArrayList<>(history);
+        history.removeIf(v -> v == null || v.normalize().canonicalUrl().isBlank());
     }
 
-    public void save() {
-        sanitize();
+    /**
+     * Called from the render thread, playback threads, and the HTTP bridge. Serialized so two
+     * writers never interleave, and written to a temp file first so a crash mid-write cannot
+     * leave a truncated config behind.
+     */
+    public synchronized void save() {
         try {
+            sanitize();
             Files.createDirectories(CONFIG_PATH.getParent());
-            Files.writeString(CONFIG_PATH, GSON.toJson(this));
-        } catch (IOException e) {
+            Path tmp = CONFIG_PATH.resolveSibling(CONFIG_PATH.getFileName() + ".tmp");
+            Files.writeString(tmp, GSON.toJson(this));
+            try {
+                Files.move(tmp, CONFIG_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicUnsupported) {
+                Files.move(tmp, CONFIG_PATH, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException | RuntimeException e) {
             CraftPipMod.LOGGER.warn("Failed to save CraftPiP config", e);
         }
     }
@@ -224,7 +246,7 @@ public class PipConfig {
         }
     }
 
-    public void recordHistory(VideoItem item) {
+    public synchronized void recordHistory(VideoItem item) {
         if (item == null || item.canonicalUrl().isBlank()) return;
         history.removeIf(existing -> existing.equals(item));
         history.addFirst(item);

@@ -102,6 +102,8 @@ public final class PipPlayerManager {
             config.visible = true;
             showToast("Installing media engine...");
             MediaInstaller.installMissingAsync(() -> {
+                // The user may have stopped or picked another video while the engine downloaded.
+                if (currentVideo != item) return;
                 if (MediaInstaller.isEngineReady()) {
                     playVideo(item, startSeconds);
                 } else {
@@ -122,7 +124,7 @@ public final class PipPlayerManager {
         errorMessage = "";
         paused = false;
         pausedByGameMenu = false;
-        positionSeconds = Math.max(0.0, startSeconds);
+        positionSeconds = Double.isFinite(startSeconds) ? Math.max(0.0, startSeconds) : 0.0;
         durationSeconds = item.durationSeconds;
         videoAspect = 16.0 / 9.0;
         sponsorSegments = List.of();
@@ -177,9 +179,13 @@ public final class PipPlayerManager {
                             if (playbackGen.get() == gen) subtitleTrack = track;
                         });
                     }
-                    startDualStreams(gen, stream, stream.live() ? 0.0 : Math.max(0.0, startSeconds));
+                    startDualStreams(gen, stream, stream.live() ? 0.0 : positionSecondsAtStart(startSeconds));
                 });
         persistSessionSnapshot();
+    }
+
+    private static double positionSecondsAtStart(double startSeconds) {
+        return Double.isFinite(startSeconds) ? Math.max(0.0, startSeconds) : 0.0;
     }
 
     private void startDualStreams(int gen, YouTubeService.ResolvedStream stream, double startSec) {
@@ -874,7 +880,7 @@ public final class PipPlayerManager {
 
     public void seekAbsolute(double targetSeconds) {
         YouTubeService.ResolvedStream stream = activeStream;
-        if (currentVideo == null || stream == null || stream.live()) return;
+        if (currentVideo == null || stream == null || stream.live() || !Double.isFinite(targetSeconds)) return;
         double clamped = Math.max(0.0, durationSeconds > 0 ? Math.min(durationSeconds - 0.5, targetSeconds) : targetSeconds);
         int gen = playbackGen.incrementAndGet();
         stopProcesses();

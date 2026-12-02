@@ -926,7 +926,9 @@ public final class PipHudOverlay {
         }
         if (draggingResize) {
             int delta = (int) Math.round(event.x() - resizeStartMouseX);
-            config.pipWidth = Math.clamp(resizeStartWidth + delta, PipConfig.MIN_PIP_WIDTH, Math.min(PipConfig.MAX_PIP_WIDTH, screenW - 24));
+            // Math.clamp throws when max < min, which happens on very narrow windows.
+            int maxW = Math.max(PipConfig.MIN_PIP_WIDTH, Math.min(PipConfig.MAX_PIP_WIDTH, screenW - 24));
+            config.pipWidth = Math.clamp(resizeStartWidth + delta, PipConfig.MIN_PIP_WIDTH, maxW);
             return true;
         }
         if (draggingMove) {

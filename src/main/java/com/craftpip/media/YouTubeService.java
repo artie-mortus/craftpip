@@ -59,6 +59,7 @@ public final class YouTubeService {
     private static final Pattern YT_VIDEO_ID = Pattern.compile(
             "(?:youtube\\.com/(?:watch\\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\\.be/)([A-Za-z0-9_-]{11})"
     );
+    private static final Pattern VIDEO_ID = Pattern.compile("[A-Za-z0-9_-]{11}");
     private static final Pattern YT_URL = Pattern.compile(
             "^https?://(?:www\\.|m\\.|music\\.)?(?:youtube\\.com|youtu\\.be)/.+",
             Pattern.CASE_INSENSITIVE
@@ -87,7 +88,32 @@ public final class YouTubeService {
 
     public static boolean isYouTubeUrl(String input) {
         if (input == null) return false;
-        return YT_URL.matcher(input.trim()).matches();
+        String trimmed = input.trim();
+        // Reject whitespace and control characters so a URL can never smuggle extra arguments or headers.
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (trimmed.charAt(i) <= ' ') return false;
+        }
+        return YT_URL.matcher(trimmed).matches();
+    }
+
+    public static boolean isValidVideoId(String id) {
+        return id != null && VIDEO_ID.matcher(id).matches();
+    }
+
+    /**
+     * Kills a child process that is still running after the timeout. Reading a process's stdout
+     * blocks until it exits, so a waitFor() placed after the read loop can never enforce a timeout.
+     */
+    static void killAfter(Process proc, long timeoutSec) {
+        Thread.ofVirtual().start(() -> {
+            try {
+                if (!proc.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                    proc.destroyForcibly();
+                }
+            } catch (InterruptedException ignored) {
+                proc.destroyForcibly();
+            }
+        });
     }
 
     public static String extractVideoId(String url) {
@@ -140,6 +166,7 @@ public final class YouTubeService {
         String clean = rawUrl == null ? "" : rawUrl.trim();
         return CompletableFuture.supplyAsync(() -> {
             // If it is a playlist URL and yt-dlp is ready, expand playlist entries
+            if (!isYouTubeUrl(clean)) return List.of();
             if (clean.contains("list=") && MediaInstaller.isYtDlpReady()) {
                 List<VideoItem> playlist = resolvePlaylistViaYtDlp(clean);
                 if (!playlist.isEmpty()) return playlist;
@@ -178,6 +205,9 @@ public final class YouTubeService {
      * in a single yt-dlp invocation.
      */
     public static CompletableFuture<ResolvedStream> resolvePlaybackStream(String url, int maxQualityHeight) {
+        if (!isYouTubeUrl(url)) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Not a YouTube URL"));
+        }
         return CompletableFuture.supplyAsync(() -> {
             String format = "bestvideo[height<=" + maxQualityHeight + "][vcodec!^=av01]+bestaudio/best[height<=" + maxQualityHeight + "]/best";
             List<String> cmd = List.of(
@@ -186,13 +216,15 @@ public final class YouTubeService {
                     "--no-warnings",
                     "-f", format,
                     "-J",
-                    url
+                    "--",
+                    url.trim()
             );
             Process proc = null;
             try {
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.redirectErrorStream(false);
                 proc = pb.start();
+                killAfter(proc, 25);
                 final InputStream errStream = proc.getErrorStream();
                 final StringBuilder errBuf = new StringBuilder();
                 Thread errDrainer = Thread.ofVirtual().start(() -> {
@@ -256,7 +288,7 @@ public final class YouTubeService {
                 JsonObject f = el.getAsJsonObject();
                 String vcodec = getString(f, "vcodec");
                 String acodec = getString(f, "acodec");
-                String u = getString(f, "url");
+                String u = httpOnly(getString(f, "url"));
                 if (u.isBlank()) continue;
 
                 if (f.has("http_headers") && f.get("http_headers").isJsonObject()) {
@@ -279,7 +311,7 @@ public final class YouTubeService {
         }
 
         if (videoUrl.isBlank() || audioUrl.isBlank()) {
-            String direct = getString(obj, "url");
+            String direct = httpOnly(getString(obj, "url"));
             if (videoUrl.isBlank()) videoUrl = direct;
             if (audioUrl.isBlank()) audioUrl = direct;
             if (obj.has("http_headers") && obj.get("http_headers").isJsonObject()) {
@@ -314,6 +346,15 @@ public final class YouTubeService {
         return new ResolvedStream(id, title, channel, videoUrl, audioUrl, ua, srcW, srcH, duration, live, chapters, vttUrl);
     }
 
+    /**
+     * ffmpeg accepts local files and exotic protocols as inputs, so only plain web URLs are passed on.
+     */
+    private static String httpOnly(String u) {
+        if (u == null) return "";
+        String lower = u.toLowerCase(java.util.Locale.ROOT);
+        return (lower.startsWith("https://") || lower.startsWith("http://")) ? u : "";
+    }
+
     private static String findEnglishVttUrl(JsonElement subsEl) {
         if (subsEl == null || !subsEl.isJsonObject()) return "";
         JsonObject map = subsEl.getAsJsonObject();
@@ -324,7 +365,7 @@ public final class YouTubeService {
                 if (!el.isJsonObject()) continue;
                 JsonObject fmt = el.getAsJsonObject();
                 if ("vtt".equalsIgnoreCase(getString(fmt, "ext"))) {
-                    String u = getString(fmt, "url");
+                    String u = httpOnly(getString(fmt, "url"));
                     if (!u.isBlank()) return u;
                 }
             }
@@ -337,10 +378,12 @@ public final class YouTubeService {
         Process proc = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(
-                    MediaInstaller.findYtDlp(), "--flat-playlist", "--dump-json", "--no-warnings", "--playlist-end", "25", url
+                    MediaInstaller.findYtDlp(), "--flat-playlist", "--dump-json", "--no-warnings", "--playlist-end", "25",
+                    "--", url
             );
             pb.redirectError(ProcessBuilder.Redirect.DISCARD);
             proc = pb.start();
+            killAfter(proc, 20);
             try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
@@ -351,7 +394,7 @@ public final class YouTubeService {
                     String channel = getString(obj, "channel");
                     if (channel.isBlank()) channel = getString(obj, "uploader");
                     double dur = getDouble(obj, "duration");
-                    if (!id.isBlank()) {
+                    if (isValidVideoId(id)) {
                         out.add(new VideoItem(id, "https://www.youtube.com/watch?v=" + id,
                                 title.isBlank() ? id : title, channel, dur, "", false));
                     }
@@ -389,7 +432,7 @@ public final class YouTubeService {
 
     private static VideoItem parseVideoRenderer(JsonObject vr) {
         String id = getString(vr, "videoId");
-        if (id.isBlank()) return null;
+        if (!isValidVideoId(id)) return null;
         String title = readRunsOrSimple(vr.get("title"));
         if (title.isBlank()) return null;
         String channel = readRunsOrSimple(vr.get("ownerText"));

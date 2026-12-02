@@ -20,7 +20,7 @@ public class VideoItem {
         this.url = url == null ? "" : url;
         this.title = (title == null || title.isBlank()) ? "YouTube Video" : title;
         this.channel = channel == null ? "" : channel;
-        this.durationSeconds = Math.max(0.0, durationSeconds);
+        this.durationSeconds = Double.isFinite(durationSeconds) ? Math.max(0.0, durationSeconds) : 0.0;
         this.thumbnailUrl = thumbnailUrl == null ? "" : thumbnailUrl;
         this.live = live;
     }
@@ -29,20 +29,37 @@ public class VideoItem {
         if (thumbnailUrl != null && !thumbnailUrl.isBlank()) {
             return thumbnailUrl;
         }
-        if (videoId != null && !videoId.isBlank()) {
+        if (YouTubeService.isValidVideoId(videoId)) {
             return "https://i.ytimg.com/vi/" + videoId + "/mqdefault.jpg";
         }
         return "";
     }
 
+    /**
+     * Returns a YouTube URL safe to hand to yt-dlp or the system browser. A stored URL that is not
+     * a YouTube URL (from an edited config file or a bridge request) is ignored in favor of the video ID.
+     */
     public String canonicalUrl() {
-        if (url != null && !url.isBlank()) {
-            return url;
+        if (url != null && !url.isBlank() && YouTubeService.isYouTubeUrl(url)) {
+            return url.trim();
         }
-        if (videoId != null && !videoId.isBlank()) {
+        if (YouTubeService.isValidVideoId(videoId)) {
             return "https://www.youtube.com/watch?v=" + videoId;
         }
         return "";
+    }
+
+    /**
+     * Fills null fields left by Gson (which skips constructors) with safe defaults.
+     */
+    public VideoItem normalize() {
+        if (videoId == null) videoId = "";
+        if (url == null) url = "";
+        if (title == null || title.isBlank()) title = "YouTube Video";
+        if (channel == null) channel = "";
+        if (thumbnailUrl == null) thumbnailUrl = "";
+        if (!Double.isFinite(durationSeconds) || durationSeconds < 0) durationSeconds = 0.0;
+        return this;
     }
 
     public static String formatDuration(double seconds) {

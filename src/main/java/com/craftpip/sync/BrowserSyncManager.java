@@ -22,6 +22,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -55,6 +56,11 @@ public final class BrowserSyncManager {
             return durationSeconds > 0 ? Math.min(durationSeconds, est) : est;
         }
     }
+
+    private static final int MAX_BODY_BYTES = 64 * 1024;
+    private static final Set<String> ALLOWED_WEB_ORIGINS = Set.of(
+            "https://www.youtube.com", "https://m.youtube.com", "https://music.youtube.com"
+    );
 
     private static final List<String> BROWSER_PLAYERS = List.of(
             "chromium", "chrome", "firefox", "brave", "vivaldi", "edge", "zen", "librewolf", "opera", "ardia", "floorp"
@@ -112,31 +118,46 @@ public final class BrowserSyncManager {
 
     public void pullTab(BrowserTabInfo tab) {
         if (tab == null || !pulling.compareAndSet(false, true)) return;
-        double targetPos = tab.estimatedCurrentPosition();
+        boolean asyncSearch = false;
+        try {
+            double targetPos = tab.estimatedCurrentPosition();
+            String tabUrl = tab.url() == null ? "" : tab.url();
+            String tabTitle = tab.title() == null ? "" : tab.title();
+            String tabChannel = tab.channel() == null ? "" : tab.channel();
 
-        if (isLinux && tab.playerName() != null && !tab.playerName().isBlank()) {
-            poller.execute(() -> runCommand(List.of("playerctl", "-p", tab.playerName(), "pause"), 2));
+            if (isLinux && tab.playerName() != null && !tab.playerName().isBlank()) {
+                poller.execute(() -> runCommand(List.of("playerctl", "-p", tab.playerName(), "pause"), 2));
+            }
+
+            String id = YouTubeService.isValidVideoId(tab.videoId()) ? tab.videoId() : YouTubeService.extractVideoId(tabUrl);
+            if (YouTubeService.isValidVideoId(id)) {
+                String canonical = YouTubeService.isYouTubeUrl(tabUrl) ? tabUrl : ("https://www.youtube.com/watch?v=" + id);
+                VideoItem item = new VideoItem(id, canonical, tabTitle, tabChannel, tab.durationSeconds(), "", tab.live());
+                player.playVideo(item, tab.live() ? 0.0 : targetPos);
+                return;
+            }
+            if (tabTitle.isBlank()) {
+                player.showToast("Could not match browser tab");
+                return;
+            }
+
+            player.showToast("Matching browser tab...");
+            String q = tabTitle + (tabChannel.isBlank() ? "" : (" " + tabChannel));
+            asyncSearch = true;
+            searchAndPlay(q, tab.live() ? 0.0 : targetPos);
+        } finally {
+            if (!asyncSearch) pulling.set(false);
         }
+    }
 
-        if ((tab.url() != null && YouTubeService.isYouTubeUrl(tab.url()))
-                || (tab.videoId() != null && !tab.videoId().isBlank())) {
-            String id = !tab.videoId().isBlank() ? tab.videoId() : YouTubeService.extractVideoId(tab.url());
-            String canonical = !tab.url().isBlank() ? tab.url() : ("https://www.youtube.com/watch?v=" + id);
-            VideoItem item = new VideoItem(id, canonical, tab.title(), tab.channel(), tab.durationSeconds(), "", tab.live());
-            player.playVideo(item, tab.live() ? 0.0 : targetPos);
-            pulling.set(false);
-            return;
-        }
-
-        player.showToast("Matching browser tab...");
-        String q = tab.title() + (tab.channel().isBlank() ? "" : (" " + tab.channel()));
+    private void searchAndPlay(String q, double targetPos) {
         YouTubeService.search(q, 5).whenComplete((results, err) -> {
             pulling.set(false);
             if (err != null || results == null || results.isEmpty()) {
                 player.showToast("Could not match browser tab");
                 return;
             }
-            player.playVideo(results.getFirst(), tab.live() ? 0.0 : targetPos);
+            player.playVideo(results.getFirst(), targetPos);
         });
     }
 
@@ -170,10 +191,11 @@ public final class BrowserSyncManager {
     private void startHttpBridge() {
         try {
             httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", config.bridgePort), 0);
-            httpServer.createContext("/status", this::handleStatus);
-            httpServer.createContext("/handoff", this::handleHandoff);
-            httpServer.createContext("/queue", this::handleQueue);
-            httpServer.createContext("/control", this::handleControl);
+            httpServer.createContext("/status", guarded(this::handleStatus, false));
+            httpServer.createContext("/sync", guarded(this::handleSync, true));
+            httpServer.createContext("/handoff", guarded(this::handleHandoff, true));
+            httpServer.createContext("/queue", guarded(this::handleQueue, true));
+            httpServer.createContext("/control", guarded(this::handleControl, true));
             httpServer.setExecutor(Executors.newFixedThreadPool(2, r -> {
                 Thread t = new Thread(r, "CraftPiP-BridgeHttp");
                 t.setDaemon(true);
@@ -185,8 +207,75 @@ public final class BrowserSyncManager {
         }
     }
 
+    private interface ExchangeHandler {
+        void handle(HttpExchange ex) throws IOException;
+    }
+
+    /**
+     * Every request passes through here. The bridge listens on loopback, but any web page the user
+     * visits can still send requests to it, so requests are only served when:
+     * the Host header names loopback (blocks DNS rebinding), the Origin is absent, YouTube, or a
+     * browser extension (blocks cross-site requests), and state-changing endpoints are called with POST.
+     */
+    private com.sun.net.httpserver.HttpHandler guarded(ExchangeHandler handler, boolean mutating) {
+        return ex -> {
+            try {
+                if (!isLoopbackHost(ex.getRequestHeaders().getFirst("Host"))) {
+                    sendJson(ex, 403, "{\"ok\":false,\"error\":\"forbidden_host\"}");
+                    return;
+                }
+                String origin = ex.getRequestHeaders().getFirst("Origin");
+                if (!isAllowedOrigin(origin)) {
+                    sendJson(ex, 403, "{\"ok\":false,\"error\":\"forbidden_origin\"}");
+                    return;
+                }
+                if (origin != null) {
+                    ex.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
+                    ex.getResponseHeaders().set("Vary", "Origin");
+                }
+                String method = ex.getRequestMethod();
+                if ("OPTIONS".equalsIgnoreCase(method)) {
+                    ex.getResponseHeaders().set("Access-Control-Allow-Methods", mutating ? "POST, OPTIONS" : "GET, OPTIONS");
+                    ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+                    ex.getResponseHeaders().set("Access-Control-Allow-Private-Network", "true");
+                    ex.sendResponseHeaders(204, -1);
+                    ex.close();
+                    return;
+                }
+                if (mutating ? !"POST".equalsIgnoreCase(method) : !"GET".equalsIgnoreCase(method)) {
+                    sendJson(ex, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}");
+                    return;
+                }
+                handler.handle(ex);
+            } catch (Exception e) {
+                CraftPipMod.LOGGER.debug("Bridge request failed: {}", e.getMessage());
+                try {
+                    sendJson(ex, 500, "{\"ok\":false}");
+                } catch (Exception ignored) {
+                    ex.close();
+                }
+            }
+        };
+    }
+
+    private boolean isLoopbackHost(String host) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        String port = ":" + config.bridgePort;
+        return h.equals("127.0.0.1" + port) || h.equals("localhost" + port)
+                || h.equals("127.0.0.1") || h.equals("localhost");
+    }
+
+    private static boolean isAllowedOrigin(String origin) {
+        if (origin == null) return true; // Non-browser clients (curl, scripts) send no Origin.
+        String o = origin.trim().toLowerCase(Locale.ROOT);
+        return ALLOWED_WEB_ORIGINS.contains(o)
+                || o.startsWith("chrome-extension://")
+                || o.startsWith("moz-extension://")
+                || o.startsWith("safari-web-extension://");
+    }
+
     private void handleStatus(HttpExchange ex) throws IOException {
-        if (handleCorsPreflight(ex)) return;
         JsonObject resp = new JsonObject();
         resp.addProperty("app", "CraftPiP");
         resp.addProperty("engineReady", com.craftpip.media.MediaInstaller.isEngineReady());
@@ -215,94 +304,111 @@ public final class BrowserSyncManager {
         sendJson(ex, 200, resp.toString());
     }
 
-    private void handleHandoff(HttpExchange ex) throws IOException {
-        if (handleCorsPreflight(ex)) return;
-        JsonObject body = readJsonBody(ex);
-        if (body == null) {
-            sendJson(ex, 400, "{\"ok\":false}");
-            return;
-        }
-        String url = getString(body, "url");
+    /**
+     * Builds a VideoItem from a bridge request body, or returns null when it names no valid YouTube video.
+     * The stored URL is always rebuilt from the video ID so request data never reaches yt-dlp directly.
+     */
+    private static VideoItem videoFromBody(JsonObject body) {
         String videoId = getString(body, "videoId");
-        if (videoId.isBlank()) videoId = YouTubeService.extractVideoId(url);
-        if (url.isBlank() && !videoId.isBlank()) url = "https://www.youtube.com/watch?v=" + videoId;
-        if (videoId.isBlank()) {
+        if (!YouTubeService.isValidVideoId(videoId)) videoId = YouTubeService.extractVideoId(getString(body, "url"));
+        if (!YouTubeService.isValidVideoId(videoId)) return null;
+        return new VideoItem(videoId, "https://www.youtube.com/watch?v=" + videoId,
+                limit(getString(body, "title"), 300), limit(getString(body, "channel"), 120),
+                getDouble(body, "duration"), "", getBool(body, "live"));
+    }
+
+    /**
+     * Telemetry from the companion extension. Records the open YouTube tab so the pull key and
+     * the in-game banner work on every OS, not only Linux with MPRIS.
+     */
+    private void handleSync(HttpExchange ex) throws IOException {
+        JsonObject body = readJsonBody(ex);
+        VideoItem item = body == null ? null : videoFromBody(body);
+        if (item == null) {
             sendJson(ex, 400, "{\"ok\":false}");
             return;
         }
-        VideoItem item = new VideoItem(videoId, url, getString(body, "title"),
-                getString(body, "channel"), getDouble(body, "duration"), "", getBool(body, "live"));
-        player.playVideo(item, getDouble(body, "position"));
-        sendJson(ex, 200, "{\"ok\":true}");
+        latestTab = new BrowserTabInfo("", item.videoId, item.url, item.title, item.channel,
+                getDouble(body, "position"), item.durationSeconds, getBool(body, "playing"), item.live,
+                System.currentTimeMillis());
+        sendJson(ex, 200, "{\"ok\":true,\"needFrames\":false}");
+    }
+
+    private void handleHandoff(HttpExchange ex) throws IOException {
+        JsonObject body = readJsonBody(ex);
+        VideoItem item = body == null ? null : videoFromBody(body);
+        if (item == null) {
+            sendJson(ex, 400, "{\"ok\":false}");
+            return;
+        }
+        double position = item.live ? 0.0 : getDouble(body, "position");
+        player.playVideo(item, position);
+        sendJson(ex, 200, "{\"ok\":true,\"needFrames\":false}");
     }
 
     private void handleQueue(HttpExchange ex) throws IOException {
-        if (handleCorsPreflight(ex)) return;
         JsonObject body = readJsonBody(ex);
-        if (body == null) {
+        VideoItem item = body == null ? null : videoFromBody(body);
+        if (item == null) {
             sendJson(ex, 400, "{\"ok\":false}");
             return;
         }
-        String url = getString(body, "url");
-        String videoId = getString(body, "videoId");
-        if (videoId.isBlank()) videoId = YouTubeService.extractVideoId(url);
-        if (videoId.isBlank()) {
-            sendJson(ex, 400, "{\"ok\":false}");
-            return;
-        }
-        String canonical = !url.isBlank() ? url : "https://www.youtube.com/watch?v=" + videoId;
-        VideoItem item = new VideoItem(videoId, canonical, getString(body, "title"),
-                getString(body, "channel"), getDouble(body, "duration"), "", getBool(body, "live"));
         player.enqueue(item);
         sendJson(ex, 200, "{\"ok\":true}");
     }
 
     private void handleControl(HttpExchange ex) throws IOException {
-        if (handleCorsPreflight(ex)) return;
         JsonObject body = readJsonBody(ex);
         if (body == null) {
             sendJson(ex, 400, "{\"ok\":false}");
             return;
         }
         String action = getString(body, "action").toLowerCase(Locale.ROOT);
+        double value = getDouble(body, "value");
         Minecraft mc = Minecraft.getInstance();
-        switch (action) {
-            case "pause" -> player.setPaused(true);
-            case "play" -> player.setPaused(false);
-            case "toggle" -> player.togglePause();
-            case "stop" -> player.stopPlayback();
-            case "hide" -> {
+        // All actions run on the client thread, like keybinds and commands, so config and screens
+        // are never touched from the HTTP worker threads.
+        Runnable task = switch (action) {
+            case "pause" -> () -> player.setPaused(true);
+            case "play" -> () -> player.setPaused(false);
+            case "toggle" -> player::togglePause;
+            case "stop" -> player::stopPlayback;
+            case "hide" -> () -> {
                 config.visible = false;
                 config.save();
-            }
-            case "show" -> {
+            };
+            case "show" -> () -> {
                 config.visible = true;
                 config.save();
-            }
-            case "theater" -> mc.execute(() -> CraftPipMod.getHudOverlay().toggleTheaterMode());
-            case "audio_bar" -> player.setAudioOnlyBar(!config.audioOnlyBar);
-            case "cc" -> player.toggleSubtitles();
-            case "loop" -> player.toggleLoop();
-            case "browser" -> sendBackToBrowser();
-            case "volume" -> player.setVolume((int) Math.round(getDouble(body, "value")));
-            case "seek" -> player.seekAbsolute(getDouble(body, "value"));
+            };
+            case "theater" -> () -> {
+                if (CraftPipMod.getHudOverlay() != null) CraftPipMod.getHudOverlay().toggleTheaterMode();
+            };
+            case "audio_bar" -> () -> player.setAudioOnlyBar(!config.audioOnlyBar);
+            case "cc" -> player::toggleSubtitles;
+            case "loop" -> player::toggleLoop;
+            case "browser" -> this::sendBackToBrowser;
+            case "volume" -> () -> player.setVolume((int) Math.round(value));
+            case "seek" -> () -> player.seekAbsolute(value);
             case "open_menu" -> {
-                String query = getString(body, "query");
-                mc.execute(() -> {
+                String query = limit(getString(body, "query"), 200);
+                yield () -> {
                     PipBrowserScreen screen = new PipBrowserScreen(mc.gui.screen());
                     mc.gui.setScreen(screen);
                     if (!query.isBlank()) screen.triggerExternalSearch(query);
-                });
+                };
             }
-            case "open_settings" -> mc.execute(() -> mc.gui.setScreen(PipBrowserScreen.openSettings(mc.gui.screen())));
-            case "close_menu" -> mc.execute(() -> {
+            case "open_settings" -> () -> mc.gui.setScreen(PipBrowserScreen.openSettings(mc.gui.screen()));
+            case "close_menu" -> () -> {
                 if (mc.gui.screen() instanceof PipBrowserScreen s) s.onClose();
-            });
-            default -> {
-                sendJson(ex, 400, "{\"ok\":false,\"error\":\"unknown_action\"}");
-                return;
-            }
+            };
+            default -> null;
+        };
+        if (task == null) {
+            sendJson(ex, 400, "{\"ok\":false,\"error\":\"unknown_action\"}");
+            return;
         }
+        mc.execute(task);
         sendJson(ex, 200, "{\"ok\":true}");
     }
 
@@ -363,6 +469,14 @@ public final class BrowserSyncManager {
             proc = new ProcessBuilder(cmd)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
+            Process running = proc;
+            Thread.ofVirtual().start(() -> {
+                try {
+                    if (!running.waitFor(timeoutSec, TimeUnit.SECONDS)) running.destroyForcibly();
+                } catch (InterruptedException ignored) {
+                    running.destroyForcibly();
+                }
+            });
             StringBuilder sb = new StringBuilder();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -382,21 +496,11 @@ public final class BrowserSyncManager {
         }
     }
 
-    private static boolean handleCorsPreflight(HttpExchange ex) throws IOException {
-        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
-        if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
-            ex.sendResponseHeaders(204, -1);
-            ex.close();
-            return true;
-        }
-        return false;
-    }
-
     private static JsonObject readJsonBody(HttpExchange ex) {
         try {
-            String str = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            byte[] raw = ex.getRequestBody().readNBytes(MAX_BODY_BYTES + 1);
+            if (raw.length > MAX_BODY_BYTES) return null;
+            String str = new String(raw, StandardCharsets.UTF_8);
             JsonElement el = JsonParser.parseString(str);
             return el.isJsonObject() ? el.getAsJsonObject() : null;
         } catch (Exception e) {
@@ -424,11 +528,16 @@ public final class BrowserSyncManager {
         JsonElement el = obj.get(key);
         if (el != null && !el.isJsonNull() && el.isJsonPrimitive()) {
             try {
-                return el.getAsDouble();
+                double d = el.getAsDouble();
+                return Double.isFinite(d) ? d : 0.0;
             } catch (NumberFormatException ignored) {
             }
         }
         return 0.0;
+    }
+
+    private static String limit(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max);
     }
 
     private static boolean getBool(JsonObject obj, String key) {

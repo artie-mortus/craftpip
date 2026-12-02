@@ -51,7 +51,9 @@ When SponsorBlock is enabled in settings, CraftPiP queries the public `sponsor.a
 
 ## Optional browser companion
 
-An optional WebExtension for Chromium and Firefox lives in [browser-extension/](browser-extension/) if you want two-way control with an open YouTube browser tab over `127.0.0.1:25580`. It is not required for normal in-game playback.
+An optional WebExtension for Chromium and Firefox lives in [browser-extension/](browser-extension/). It adds a PiP button to YouTube's player that sends the video to Minecraft at the current timestamp, and it reports your open YouTube tab so `\` can pull it on any OS. It talks to the mod over `127.0.0.1:25580` and is not required for normal in-game playback.
+
+The local bridge only answers requests addressed to `127.0.0.1` or `localhost` that come from YouTube, a browser extension, or a non-browser client such as `curl`. Other websites cannot control the player.
 
 ## Building from source
 
