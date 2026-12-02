@@ -407,7 +407,7 @@ public final class MediaInstaller {
         String fileName = assetUrl.substring(assetUrl.lastIndexOf('/') + 1);
         HttpRequest req = HttpRequest.newBuilder(URI.create(sumsUrl))
                 .timeout(Duration.ofSeconds(30))
-                .header("User-Agent", "CraftPiP/1.1")
+                .header("User-Agent", "CraftPiP/1.1.1")
                 .GET()
                 .build();
         HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -434,7 +434,7 @@ public final class MediaInstaller {
         }
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMinutes(3))
-                .header("User-Agent", "CraftPiP/1.1")
+                .header("User-Agent", "CraftPiP/1.1.1")
                 .GET()
                 .build();
         HttpResponse<InputStream> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofInputStream());

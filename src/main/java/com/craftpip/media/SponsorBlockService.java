@@ -73,7 +73,7 @@ public final class SponsorBlockService {
                         + "&categories=" + categories;
                 HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofSeconds(5))
-                        .header("User-Agent", "CraftPiP/1.1")
+                        .header("User-Agent", "CraftPiP/1.1.1")
                         .GET()
                         .build();
                 HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
